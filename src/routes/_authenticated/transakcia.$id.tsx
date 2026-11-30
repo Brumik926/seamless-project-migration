@@ -2,20 +2,37 @@ import { useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Repeat, UserPlus, FileText, Share2, XCircle, Clock, CheckCircle2 } from "lucide-react";
-import { accountsQuery, qk, recipientsQuery, transactionQuery, useBankMutation, useInvalidateMoney } from "@/hooks/use-bank";
+import { 
+  Repeat, 
+  UserPlus, 
+  FileDown, 
+  CreditCard, 
+  XCircle, 
+  CheckCircle2, 
+  Clock, 
+  Share2, 
+  Copy 
+} from "lucide-react";
+import { 
+  accountsQuery, 
+  profileQuery, 
+  qk, 
+  recipientsQuery, 
+  transactionQuery, 
+  useBankMutation, 
+  useInvalidateMoney 
+} from "@/hooks/use-bank";
 import { PageHeader } from "@/components/bank/PageHeader";
 import { Money } from "@/components/bank/Money";
-import { Iban } from "@/components/bank/Iban";
 import { DetailRow } from "@/components/bank/rows";
-import { SelectField, TextField } from "@/components/bank/fields";
 import { BottomSheet } from "@/components/bank/BottomSheet";
+import { TextField } from "@/components/bank/fields";
 import { Button } from "@/components/ui/button";
-import { CATEGORIES, CATEGORY_KEYS, categoryOf, txTypeLabel } from "@/lib/categories";
 import { formatIban } from "@/lib/iban";
-import { formatLongDate, formatMoney, formatShortDate, formatTime } from "@/lib/format";
+import { formatShortDate } from "@/lib/format";
 import { bankErrorMessage } from "@/lib/errors";
-import { cancelScheduledPayment, createRecipient, createTemplate, updateTransactionCategory } from "@/services/bank";
+import { generatePaymentPdf } from "@/lib/export-pdf";
+import { cancelScheduledPayment, createRecipient } from "@/services/bank";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_authenticated/transakcia/$id")({
@@ -34,6 +51,7 @@ export const Route = createFileRoute("/_authenticated/transakcia/$id")({
       queryClient.ensureQueryData(transactionQuery(params.id)),
       queryClient.ensureQueryData(accountsQuery),
       queryClient.ensureQueryData(recipientsQuery),
+      queryClient.ensureQueryData(profileQuery),
     ]),
   errorComponent: () => (
     <div className="bank-section min-h-dvh">
@@ -44,77 +62,33 @@ export const Route = createFileRoute("/_authenticated/transakcia/$id")({
   component: TransactionDetail,
 });
 
-const STATUS: Record<string, { label: string; icon: typeof Clock; cls: string }> = {
-  completed: { label: "Zaúčtovaná", icon: CheckCircle2, cls: "text-positive" },
-  scheduled: { label: "Naplánovaná", icon: Clock, cls: "text-warning" },
-  failed: { label: "Zlyhala – nedostatok prostriedkov", icon: XCircle, cls: "text-negative" },
-  cancelled: { label: "Zrušená", icon: XCircle, cls: "text-muted-foreground" },
-};
-
-function TransactionDetail() {
+export default function TransactionDetail() {
   const { id } = Route.useParams();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const invalidateMoney = useInvalidateMoney();
+
   const { data: tx } = useSuspenseQuery(transactionQuery(id));
   const { data: accounts } = useSuspenseQuery(accountsQuery);
   const { data: recipients } = useSuspenseQuery(recipientsQuery);
-  const [templateOpen, setTemplateOpen] = useState(false);
-  const [templateName, setTemplateName] = useState(tx.counterparty_name);
+  const { data: profile } = useSuspenseQuery(profileQuery);
+
+  const [requestSheetOpen, setRequestSheetOpen] = useState(false);
   const [cancelling, setCancelling] = useState(false);
 
   const account = accounts.find((a) => a.id === tx.account_id);
   const incoming = tx.direction === "in";
-  const status = STATUS[tx.status] ?? STATUS["completed"]!;
-  const StatusIcon = status.icon;
-  const cat = categoryOf(tx.category);
-  const CatIcon = cat.icon;
-  const canSaveRecipient =
-    !!tx.counterparty_iban && tx.tx_type !== "card" && tx.tx_type !== "internal" && !recipients.some((r) => r.iban === tx.counterparty_iban);
   const canRepeat = !incoming && !!tx.counterparty_iban && tx.tx_type !== "card";
+  const isAlreadyRecipient = recipients.some((r) => r.iban === tx.counterparty_iban);
+  const canSaveRecipient = !!tx.counterparty_iban && tx.tx_type !== "card" && !isAlreadyRecipient;
 
-  const setCategory = useBankMutation((c: string) => updateTransactionCategory(tx.id, c), [qk.transactions]);
+  const swift = tx.counterparty_iban?.startsWith("LT") ? "REVOLT21XXX" : "TATRSKBX";
+  const txRef = `OO261121${tx.id.replace(/-/g, "").slice(0, 8)}`;
+
   const saveRecipient = useBankMutation(
     () => createRecipient({ name: tx.counterparty_name, iban: tx.counterparty_iban ?? "" }),
     [qk.recipients],
   );
-  const saveTemplate = useBankMutation(
-    (name: string) =>
-      createTemplate({
-        name,
-        recipient_name: tx.counterparty_name,
-        iban: tx.counterparty_iban ?? "",
-        amount: Number(tx.amount),
-        variable_symbol: tx.variable_symbol,
-        constant_symbol: tx.constant_symbol,
-        specific_symbol: tx.specific_symbol,
-        message: tx.message,
-      }),
-    [qk.templates],
-  );
-
-  async function share() {
-    const text = [
-      `${incoming ? "Prijatá" : "Odoslaná"} platba – Tatra banka`,
-      `Suma: ${formatMoney(tx.amount)}`,
-      `${incoming ? "Od" : "Príjemca"}: ${tx.counterparty_name}`,
-      tx.counterparty_iban ? `IBAN: ${formatIban(tx.counterparty_iban)}` : "",
-      `Dátum: ${formatShortDate(tx.booked_at)}`,
-      tx.variable_symbol ? `VS: ${tx.variable_symbol}` : "",
-      tx.message ? `Správa: ${tx.message}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
-    try {
-      if (navigator.share) await navigator.share({ title: "Potvrdenie o platbe", text });
-      else {
-        await navigator.clipboard.writeText(text);
-        toast.success("Potvrdenie skopírované do schránky");
-      }
-    } catch {
-      // User closed the share dialog.
-    }
-  }
 
   async function cancel() {
     setCancelling(true);
@@ -130,90 +104,205 @@ function TransactionDetail() {
     }
   }
 
+  function handleExportPdf() {
+    try {
+      generatePaymentPdf({
+        id: tx.id,
+        amount: tx.amount,
+        direction: tx.direction,
+        txType: tx.tx_type,
+        counterpartyName: tx.counterparty_name,
+        counterpartyIban: tx.counterparty_iban,
+        bookedAt: tx.booked_at,
+        executionDate: tx.execution_date,
+        variableSymbol: tx.variable_symbol,
+        constantSymbol: tx.constant_symbol,
+        specificSymbol: tx.specific_symbol,
+        payerReference: tx.payer_reference,
+        message: tx.message,
+        accountName: account?.name,
+        accountIban: account?.iban,
+        clientName: profile?.full_name,
+      });
+      toast.success("Potvrdenie o platbe bolo stiahnuté");
+    } catch (err) {
+      toast.error("Nepodarilo sa vygenerovať PDF");
+      console.error(err);
+    }
+  }
+
   return (
-    <div className="flex flex-col gap-3 animate-page-in">
-      <PageHeader title="Detail pohybu" back />
-      <section className="bank-section relative overflow-hidden text-center">
-        <p className="text-[1.05rem] text-muted-foreground">{txTypeLabel(tx.tx_type, tx.direction)}</p>
-        <Money
-          value={tx.amount}
-          signed={incoming ? "in" : "out"}
-          className={cn("mt-3 block text-[2.55rem] font-bold tracking-tight", incoming ? "text-positive" : "text-negative", tx.status !== "completed" && "text-muted-foreground")}
-        />
-        <h2 className="mt-3 text-xl font-bold">{tx.counterparty_name || "Bez názvu"}</h2>
-        <p className={cn("mt-3 inline-flex items-center gap-2 rounded-full bg-card px-4 py-1.5 text-sm font-semibold", status.cls)}>
-          <StatusIcon className="h-4 w-4" /> {status.label}
+    <div className="flex flex-col gap-4 animate-page-in px-4 pt-2">
+      <PageHeader title="Detail pohybu" back="/pohyby" />
+
+      {/* 1. Meno protistrany a suma */}
+      <div className="pt-2">
+        <h2 className="text-xl font-bold tracking-tight text-foreground">
+          {tx.counterparty_name || "Platba"}
+        </h2>
+        <p className="mt-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          Suma
         </p>
-      </section>
-
-      <section className="bank-section pt-2">
-        <DetailRow className="border-t-0" label="Dátum" value={`${formatLongDate(tx.booked_at)}, ${formatTime(tx.booked_at)}`} />
-        <DetailRow label="Dátum splatnosti" value={formatShortDate(tx.execution_date)} />
-        <DetailRow label="Účet" value={account?.name ?? "—"} />
-        {tx.counterparty_iban ? (
-          <DetailRow label={incoming ? "IBAN platiteľa" : "IBAN príjemcu"} value={<Iban value={tx.counterparty_iban} />} />
-        ) : null}
-        {tx.variable_symbol ? <DetailRow label="Variabilný symbol" value={tx.variable_symbol} /> : null}
-        {tx.specific_symbol ? <DetailRow label="Špecifický symbol" value={tx.specific_symbol} /> : null}
-        {tx.constant_symbol ? <DetailRow label="Konštantný symbol" value={tx.constant_symbol} /> : null}
-        {tx.message ? <DetailRow label="Informácia pre príjemcu" value={tx.message} /> : null}
-        {tx.payer_reference ? <DetailRow label="Referencia platiteľa" value={tx.payer_reference} /> : null}
-        {tx.balance_after !== null ? <DetailRow label="Zostatok po pohybe" value={<Money value={tx.balance_after} sensitive />} /> : null}
-        {tx.co2_kg ? <DetailRow label="Uhlíková stopa" value={`${String(tx.co2_kg).replace(".", ",")} kg CO₂e`} /> : null}
-        <DetailRow label="Číslo transakcie" value={<span className="text-sm text-muted-foreground">{tx.id.slice(0, 8).toUpperCase()}</span>} />
-      </section>
-
-      <section className="bank-section">
-        <div className="mb-3 flex items-center gap-3">
-          <span className="grid h-10 w-10 place-items-center rounded-full bg-card" style={{ color: cat.color }}>
-            <CatIcon className="h-5 w-5" />
+        <div className="mt-1 flex items-baseline gap-2">
+          <span className={cn("text-4xl font-extrabold tracking-tight tabular-nums", incoming ? "text-positive" : "text-negative")}>
+            {incoming ? "+ " : "- "}
+            {Number(tx.amount).toFixed(2).replace(".", ",")}
           </span>
-          <h3 className="text-lg font-bold">Kategória</h3>
+          <span className={cn("text-xl font-bold", incoming ? "text-positive" : "text-negative")}>
+            EUR
+          </span>
         </div>
-        <SelectField
-          id="tx-category"
-          label="Kategória pre MaFin"
-          value={tx.category}
-          disabled={setCategory.isPending}
-          onChange={(e) =>
-            setCategory.mutate(e.target.value, {
-              onSuccess: () => {
-                toast.success("Kategória uložená");
-                void qc.invalidateQueries({ queryKey: qk.transaction(tx.id) });
-              },
-              onError: (err) => toast.error(bankErrorMessage(err)),
+      </div>
+
+      {/* 2. Štyri akčné dlaždice */}
+      <div className="grid grid-cols-4 gap-2 pt-2">
+        {/* Duplikovať platbu */}
+        {canRepeat ? (
+          <Link
+            to="/platba"
+            search={{ repeat: tx.id }}
+            className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-card p-2.5 text-center transition-all active:scale-95"
+          >
+            <div className="grid h-12 w-12 place-items-center rounded-xl bg-field text-primary">
+              <Repeat className="h-6 w-6" />
+            </div>
+            <span className="text-[11px] font-medium leading-tight text-foreground">
+              Duplikovať platbu
+            </span>
+          </Link>
+        ) : (
+          <div className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-card/60 p-2.5 text-center opacity-40">
+            <div className="grid h-12 w-12 place-items-center rounded-xl bg-field text-muted-foreground">
+              <Repeat className="h-6 w-6" />
+            </div>
+            <span className="text-[11px] font-medium leading-tight text-muted-foreground">
+              Duplikovať platbu
+            </span>
+          </div>
+        )}
+
+        {/* Pridať príjemcu */}
+        <button
+          type="button"
+          disabled={!canSaveRecipient || saveRecipient.isPending}
+          onClick={() =>
+            saveRecipient.mutate(undefined, {
+              onSuccess: () => toast.success("Príjemca uložený"),
+              onError: (e) => toast.error(bankErrorMessage(e)),
             })
           }
-          options={CATEGORY_KEYS.map((k) => ({ value: k, label: CATEGORIES[k].label }))}
+          className={cn(
+            "flex flex-col items-center justify-center gap-2 rounded-2xl bg-card p-2.5 text-center transition-all active:scale-95",
+            !canSaveRecipient && "opacity-40"
+          )}
+        >
+          <div className="grid h-12 w-12 place-items-center rounded-xl bg-field text-primary">
+            <UserPlus className="h-6 w-6" />
+          </div>
+          <span className="text-[11px] font-medium leading-tight text-foreground">
+            {isAlreadyRecipient ? "Uložený príjemca" : "Pridať príjemcu"}
+          </span>
+        </button>
+
+        {/* Exportovať do PDF */}
+        <button
+          type="button"
+          onClick={handleExportPdf}
+          className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-card p-2.5 text-center transition-all active:scale-95"
+        >
+          <div className="grid h-12 w-12 place-items-center rounded-xl bg-field text-primary font-bold text-xs">
+            PDF
+          </div>
+          <span className="text-[11px] font-medium leading-tight text-foreground">
+            Exportovať do PDF
+          </span>
+        </button>
+
+        {/* Vyžiadať platbu */}
+        <button
+          type="button"
+          onClick={() => setRequestSheetOpen(true)}
+          className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-card p-2.5 text-center transition-all active:scale-95"
+        >
+          <div className="grid h-12 w-12 place-items-center rounded-xl bg-field text-primary">
+            <CreditCard className="h-6 w-6" />
+          </div>
+          <span className="text-[11px] font-medium leading-tight text-foreground">
+            Vyžiadať platbu
+          </span>
+        </button>
+      </div>
+
+      {/* 3. Podrobný súpis detailov transakcie */}
+      <section className="mt-2 divide-y divide-border/50 border-t border-border/50">
+        <DetailRow label="SWIFT kód banky" value={swift} />
+        <DetailRow label="Dátum spracovania" value={formatShortDate(tx.booked_at)} />
+        <DetailRow label="Dátum zúčtovania" value={formatShortDate(tx.execution_date)} />
+        <DetailRow label="Popis transakcie" value={`Platba ${txRef}`} />
+        <DetailRow 
+          label="Spôsob spracovania" 
+          value={incoming ? "SEPA prijatá platba" : "Odoslaná okamžitá platba"} 
+        />
+        <DetailRow label="Zadaná cez" value="Mobilná aplikácia" />
+        <DetailRow 
+          label="Referencia platiteľa" 
+          value={tx.payer_reference || tx.variableSymbol || "Neuvedené"} 
+        />
+        <DetailRow label="Referencia banky platiteľa" value={txRef} />
+        <DetailRow 
+          label="Informácia pre príjemcu" 
+          value={tx.message || "Neuvedené"} 
+        />
+        <DetailRow 
+          label="Detail papierového výpisu" 
+          value={`Pohyb č. ${tx.id.slice(0, 8)}`} 
         />
       </section>
 
-      <section className="bank-section flex flex-col gap-3">
-        {tx.status === "scheduled" ? (
-          <Button variant="bankDanger" size="xl" disabled={cancelling} onClick={cancel}>
-            <XCircle /> {cancelling ? "Ruším…" : "Zrušiť naplánovanú platbu"}
-          </Button>
-        ) : null}
-        {canRepeat ? (
-          <Button asChild variant="bank" size="xl">
-            <Link to="/platba" search={{ repeat: tx.id }}>
-              <Repeat /> Zopakovať platbu
-            </Link>
-          </Button>
-        ) : null}
-        {canSaveRecipient ? (
+      {/* Zrušenie naplánovanej platby ak existuje */}
+      {tx.status === "scheduled" && (
+        <Button variant="bankDanger" size="xl" disabled={cancelling} onClick={cancel} className="mt-4">
+          <XCircle /> {cancelling ? "Ruším…" : "Zrušiť naplánovanú platbu"}
+        </Button>
+      )}
+
+      {/* Spodný hárok pre vyžiadanie platby */}
+      <BottomSheet open={requestSheetOpen} onOpenChange={setRequestSheetOpen} title="Vyžiadať platbu">
+        <div className="flex flex-col gap-4 py-2">
+          <p className="text-sm text-muted-foreground">
+            Zdieľajte platobné údaje s priateľmi alebo obchodným partnerom.
+          </p>
+          <div className="rounded-2xl bg-field p-4 text-center">
+            <p className="text-xs uppercase tracking-wider text-muted-foreground">Požadovaná suma</p>
+            <p className="mt-1 text-3xl font-extrabold text-foreground tabular-nums">
+              {Number(tx.amount).toFixed(2).replace(".", ",")} EUR
+            </p>
+            <p className="mt-2 text-xs text-muted-foreground">
+              Účet: <span className="font-mono text-foreground">{formatIban(account?.iban || "")}</span>
+            </p>
+          </div>
           <Button
-            variant="bankOutline"
+            variant="bank"
             size="xl"
-            disabled={saveRecipient.isPending}
-            onClick={() =>
-              saveRecipient.mutate(undefined, {
-                onSuccess: () => toast.success("Príjemca uložený"),
-                onError: (e) => toast.error(bankErrorMessage(e)),
-              })
-            }
+            onClick={async () => {
+              const text = `Ahoj, posielam platobné údaje na úhradu sumy ${Number(tx.amount).toFixed(2)} EUR na účet ${formatIban(account?.iban || "")}.`;
+              if (navigator.share) {
+                await navigator.share({ title: "Žiadosť o platbu", text });
+              } else {
+                await navigator.clipboard.writeText(text);
+                toast.success("Platobné údaje skopírované do schránky");
+              }
+              setRequestSheetOpen(false);
+            }}
           >
-            <UserPlus /> Uložiť príjemcu
+            <Share2 className="mr-2 h-5 w-5" /> Zdieľať žiadosť
+          </Button>
+        </div>
+      </BottomSheet>
+    </div>
+  );
+}
+           <UserPlus /> Uložiť príjemcu
           </Button>
         ) : null}
         {canRepeat ? (
