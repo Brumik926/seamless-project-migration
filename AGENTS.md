@@ -28,3 +28,7 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+- Transaction PDF exports run only from a browser action, embed a locally served Unicode font, and paginate long values to preserve diacritics and prevent clipping.
+- Exported movement details use persisted transaction data without fabricated bank identifiers and explicitly identify the simulator rather than impersonating an official receipt.
+- Hide the shared bottom navigation only on transaction detail paths; keep all other authenticated screens unchanged.

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
+import { createFileRoute, Outlet, redirect, useLocation } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -7,6 +7,7 @@ import { BottomNav, type NavItemKey } from "@/components/bank/BottomNav";
 import { BalanceVisibilityContext } from "@/components/bank/BalanceVisibility";
 import { settingsQuery, useInvalidateMoney } from "@/hooks/use-bank";
 import { processDueItems } from "@/services/bank";
+import { isTransactionDetailPath } from "@/lib/transaction-detail";
 
 export const Route = createFileRoute("/_authenticated")({
   ssr: false,
@@ -31,6 +32,7 @@ function applyTheme(theme: string) {
 }
 
 function AuthenticatedLayout() {
+  const hideBottomNav = isTransactionDetailPath(useLocation().pathname);
   const { data: settings } = useQuery(settingsQuery);
   const invalidateMoney = useInvalidateMoney();
   const processed = useRef(false);
@@ -63,10 +65,10 @@ function AuthenticatedLayout() {
 
   return (
     <BalanceVisibilityContext.Provider value={settings?.hide_balances ?? false}>
-      <div className="mx-auto min-h-dvh max-w-md bg-canvas pb-nav">
+      <div className={`mx-auto min-h-dvh max-w-md bg-canvas ${hideBottomNav ? "" : "pb-nav"}`}>
         <Outlet />
       </div>
-      <BottomNav navItem={(settings?.nav_item as NavItemKey | undefined) ?? "karty"} />
+      {!hideBottomNav && <BottomNav navItem={(settings?.nav_item as NavItemKey | undefined) ?? "karty"} />}
     </BalanceVisibilityContext.Provider>
   );
 }

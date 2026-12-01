@@ -1,5 +1,10 @@
 # Roadmap – Tatra banka (simulované bankovníctvo)
 
+## Aktuálna úloha: Detail pohybu a PDF
+- [ ] Opraviť neplatný kód detailu, upraviť rozloženie a skryť navigáciu iba na detaile.
+- [ ] Dokončiť štyri akcie a PDF s diakritikou a údajmi pohybu; zachovať kategórie, šablóny, zdieľanie a rušenie.
+- [ ] Overiť akcie na prihlásenom testovacom účte, PDF, responzivitu a automatické testy.
+
 - [x] Aktuálna kontrola náhľadu: 15 stránok a detaily, opravená čitateľnosť kariet na Domov/v zozname/v detaile a upozornení; overené pri šírkach 320, 384 a 1280, výber príjemcu a kontrola platby bez odoslania, uloženie prečítania upozornení cez testovací účet; cloudové funkcie nezmenené.
 
 - [x] Databáza: tabuľky, RLS, granty, seed demo dát pri registrácii, atomická platba (execute_payment), spracovanie plánovaných platieb a trvalých príkazov
